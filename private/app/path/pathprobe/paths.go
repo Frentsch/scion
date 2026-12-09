@@ -108,6 +108,9 @@ type Prober struct {
 	// Topology is the helper class to get control-plane information for the
 	// local AS.
 	Topology snet.Topology
+	// Underlay, if set, opens the underlay connections, for example SNAP
+	// tunnels. See snet.SCIONNetwork.
+	Underlay snet.UnderlayDialer
 }
 
 type options struct {
@@ -166,6 +169,7 @@ func (p Prober) GetStatuses(ctx context.Context, paths []snet.Path,
 		SCMPHandler:       &scmpHandler{},
 		PacketConnMetrics: p.SCIONPacketConnMetrics,
 		Topology:          p.Topology,
+		Underlay:          p.Underlay,
 	}
 
 	// Resolve all the local IPs per path. We will open one connection
@@ -203,6 +207,15 @@ func (p Prober) GetStatuses(ctx context.Context, paths []snet.Path,
 			if err := conn.SetDeadline(deadline); err != nil {
 				return serrors.Wrap("setting deadline", err)
 			}
+			// The source is the connection's address: with an underlay such
+			// as a SNAP tunnel, it is the address that the underlay assigned,
+			// not the local IP towards the next hop.
+			srcIP := localIP
+			if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+				if ip, ok := netip.AddrFromSlice(ua.IP); ok && !ip.IsUnspecified() {
+					srcIP = ip.Unmap()
+				}
+			}
 
 			// Send probe for each path.
 			for _, path := range paths {
@@ -237,7 +250,7 @@ func (p Prober) GetStatuses(ctx context.Context, paths []snet.Path,
 						},
 						Source: snet.SCIONAddress{
 							IA:   p.LocalIA,
-							Host: addr.HostIP(localIP),
+							Host: addr.HostIP(srcIP),
 						},
 						Path: alertPath,
 						Payload: snet.SCMPTracerouteRequest{

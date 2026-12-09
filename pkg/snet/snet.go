@@ -40,6 +40,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"syscall"
 
 	"github.com/scionproto/scion/pkg/addr"
 	"github.com/scionproto/scion/pkg/log"
@@ -91,14 +92,49 @@ type SCIONNetwork struct {
 	SCMPHandler       SCMPHandler
 	PacketConnMetrics SCIONPacketConnMetrics
 	// STUNEnabled indicates whether STUN should be used for NAT traversal.
+	// It has no effect if Underlay is set.
 	STUNEnabled bool
+	// Underlay, if set, opens the underlay connection of each socket instead
+	// of a UDP socket that talks to the routers of the local AS directly, for
+	// example a SNAP tunnel.
+	Underlay UnderlayDialer
+}
+
+// UnderlayConn is the connection on which a SCION socket sends and receives
+// serialized SCION packets.
+type UnderlayConn interface {
+	net.PacketConn
+	SyscallConn() (syscall.RawConn, error)
+	SetReadBuffer(bytes int) error
+	SetWriteBuffer(bytes int) error
+}
+
+// UnderlayDialer opens the underlay connections of SCION sockets.
+type UnderlayDialer interface {
+	// DialUnderlay opens the underlay connection for a SCION socket that
+	// listens on local. local may be nil or have an unspecified IP or a zero
+	// port. The LocalAddr of the returned connection is the SCION host
+	// address and port of the socket.
+	DialUnderlay(ctx context.Context, local *net.UDPAddr) (UnderlayConn, error)
 }
 
 // OpenRaw returns a PacketConn which listens on the specified address.
-// Nil or unspecified addresses are not supported.
+// Nil or unspecified addresses are not supported, unless Underlay is set.
 // If the address port is 0 a valid and free SCION/UDP port is automatically chosen.
 // Otherwise, the specified port must be a valid SCION/UDP port.
 func (n *SCIONNetwork) OpenRaw(ctx context.Context, addr *net.UDPAddr) (PacketConn, error) {
+	if n.Underlay != nil {
+		conn, err := n.Underlay.DialUnderlay(ctx, addr)
+		if err != nil {
+			return nil, serrors.Wrap("opening underlay connection", err)
+		}
+		return &SCIONPacketConn{
+			conn:        conn,
+			SCMPHandler: n.SCMPHandler,
+			Metrics:     n.PacketConnMetrics,
+			Topology:    n.Topology,
+		}, nil
+	}
 	var pconn *net.UDPConn
 	var err error
 	if addr == nil || addr.IP.IsUnspecified() {
@@ -158,7 +194,7 @@ func (n *SCIONNetwork) Dial(ctx context.Context, network string, listen *net.UDP
 	}
 	log.FromCtx(ctx).Debug("UDP socket opened on", "addr", packetConn.LocalAddr(), "to", remote)
 
-	if n.STUNEnabled {
+	if n.STUNEnabled && n.Underlay == nil {
 		scionPacketConn, ok := packetConn.(*SCIONPacketConn)
 		if !ok {
 			return nil, serrors.New("expected SCIONPacketConn", "type", common.TypeOf(packetConn))
