@@ -149,6 +149,12 @@ func (u *provider) SetDispatchPorts(start, end, redirect uint16) {
 	u.dispatchStart = start
 	u.dispatchEnd = end
 	u.dispatchRedirect = redirect
+	// The internal link may exist already; it copied the ports.
+	if u.internalConnection != nil {
+		if il, ok := u.internalConnection.link.(*internalLink); ok {
+			il.dispatchStart, il.dispatchEnd, il.dispatchRedirect = start, end, redirect
+		}
+	}
 }
 
 // AddSvc adds the address for the given service.
@@ -1219,7 +1225,7 @@ func (l *internalLink) Resolve(p *router.Packet, dst addr.Host, port uint16) err
 		panic(fmt.Sprintf("unexpected address type returned from DstAddr: %s", dst.Type()))
 	}
 	// if port is outside the configured port range we send to the fixed port.
-	if port < l.dispatchStart && port > l.dispatchEnd {
+	if port < l.dispatchStart || port > l.dispatchEnd {
 		port = l.dispatchRedirect
 	}
 
